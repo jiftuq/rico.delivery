@@ -50,6 +50,24 @@ export async function sessionUser(ctx: QueryCtx | MutationCtx, token: string | n
   return row && row.kind === "session" ? await ctx.db.get(row.userId) : null;
 }
 
+/**
+ * Like requireUser, but refuses connected apps (OAuth access tokens, such as
+ * the Claude connector). Anything that moves a balance (funding a task,
+ * accepting a bid, paying a runner, refunds) is done by the person on
+ * rico.delivery, or with an API key they created; a connected app can draft
+ * tasks and read, never move money.
+ */
+export async function requireMoneyUser(ctx: QueryCtx | MutationCtx, token: string | null | undefined, what: string) {
+  const row = await tokenRow(ctx, token);
+  if (!row) throw new ConvexError("Not signed in: missing, invalid or expired token");
+  if (row.kind === "oauthAccess") {
+    throw new ConvexError(`${what} moves USDC, so connected apps can't do it. Open the task on rico.delivery to do it there.`);
+  }
+  const user = await ctx.db.get(row.userId);
+  if (!user) throw new ConvexError("Not signed in: missing, invalid or expired token");
+  return user;
+}
+
 export async function requireSession(ctx: QueryCtx | MutationCtx, token: string | null | undefined, what: string) {
   const user = await sessionUser(ctx, token);
   if (!user) throw new ConvexError(`${what} needs you to be signed in on rico.delivery with your wallet. API keys and connected apps can't do this.`);

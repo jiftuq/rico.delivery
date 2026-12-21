@@ -81,15 +81,14 @@ export default function ConsentView({ walletAddr, connect }: { walletAddr: strin
       <div style={{ fontSize: 13, margin: "14px 0 6px" }}>Signed in as <span style={{ fontFamily: "monospace", color: "#fff" }}>{me.displayName}</span> · balance <span style={{ color: "#00ff87", fontFamily: "monospace" }}>${me.balance.toFixed(2)} USDC</span></div>
       <div style={{ fontSize: 14, color: "#fff", fontWeight: 600, marginTop: 14 }}>{who} will be able to:</div>
       <ul style={{ fontSize: 14, lineHeight: 1.7, paddingLeft: 20, margin: "6px 0" }}>
-        <li>See your tasks, bids and RICO balance</li>
-        <li>Post tasks and accept bids, <b style={{ color: "#fff" }}>spending your RICO balance</b></li>
-        <li>Confirm deliveries, which pays the runner</li>
-        <li>Cancel your open tasks and place bids as you</li>
+        <li>See your tasks, bids, proof and RICO balance</li>
+        <li>Draft tasks for you to review: nobody sees a draft until you publish it here</li>
+        <li>Turn bids down, open disputes and place bids as you</li>
       </ul>
       <div style={{ fontSize: 14, color: "#fff", fontWeight: 600, marginTop: 12 }}>It will not be able to:</div>
       <ul style={{ fontSize: 14, lineHeight: 1.7, paddingLeft: 20, margin: "6px 0" }}>
-        <li>Spend more than your balance, or touch your wallet</li>
-        <li>Withdraw: money only leaves RICO from this website, to your own wallet</li>
+        <li><b style={{ color: "#fff" }}>Move any money</b>: publishing a task, accepting a bid, paying a runner and cancelling are done by you, on this website</li>
+        <li>Withdraw, or touch your wallet: money only leaves RICO from this website, to your own wallet</li>
         <li>See or change your API keys or your other connected apps</li>
       </ul>
       <p style={{ fontSize: 12, color: "#666" }}>You can disconnect it any time under Wallet.</p>

@@ -4,12 +4,33 @@ import { z } from "zod";
 
 // ── Config ──
 const API_URL = (process.env.RICO_URL || "https://cool-rooster-544.convex.site").replace(/\/$/, "");
+// Where the user publishes drafts, accepts bids and pays runners.
+const PUBLIC_URL = (process.env.RICO_PUBLIC_URL || "https://rico.delivery").replace(/\/$/, "");
+const taskUrl = (taskId) => `${PUBLIC_URL}/?task=${encodeURIComponent(taskId)}`;
 const VERSION = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).version;
 
 // MCP Apps: tools that carry _meta.ui.resourceUri render this HTML in the chat.
 const TASKS_UI_URI = "ui://rico/tasks.html";
 const UI_MIME_TYPE = "text/html;profile=mcp-app";
 const TASKS_UI_HTML = readFileSync(new URL("./ui/tasks.html", import.meta.url), "utf8");
+
+// This server never moves money: no tool funds a task, accepts a bid, pays a
+// runner or refunds anything. Those steps commit or send USDC, so the user
+// takes them on rico.delivery, signed in with their wallet. RICO's backend
+// enforces the same rule for every connected app (requireMoneyUser).
+const INSTRUCTIONS =
+  "RICO lets people hire humans for tasks in the physical world. This server drafts tasks and reads " +
+  "tasks, bids, proof and balances; it never moves money. Funding and publishing a task, accepting a " +
+  "bid, paying a runner, closing open slots and cancelling a funded task happen on rico.delivery, " +
+  "where the user is signed in with their wallet: give the user the task's url for those steps " +
+  "instead of trying to do them here.";
+
+/** USDC a draft will take from the balance when published: fee x runners, or item cost + fee. */
+function escrowToPublish(t) {
+  const runners = t.maxRunners || 1;
+  const total = runners > 1 ? t.suggestedFee * runners : (t.itemCost || 0) + t.suggestedFee;
+  return Math.round(total * 100) / 100;
+}
 
 const NO_KEY =
   "No RICO API key configured. Create one at rico.delivery under Wallet, then set RICO_API_KEY " +
@@ -95,31 +116,29 @@ function fencedResult(data, structured) {
  * @param {number} [opts.maxWaitSeconds=90] Upper bound for wait_for_bids.
  */
 export function createRicoServer({ apiKey = process.env.RICO_API_KEY, maxWaitSeconds = 90 } = {}) {
-  const server = new McpServer({ name: "rico", version: VERSION });
+  const server = new McpServer({ name: "rico", version: VERSION }, { instructions: INSTRUCTIONS });
   const call = (method, path, body) => api(method, path, { body, apiKey, auth: true });
 
   // Titles and behaviour hints, so clients can tell reads from actions that
   // commit funds or cannot be undone.
   const META = {
-    post_task: { title: "Post a RICO task", annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
+    draft_task: { title: "Draft a RICO task", annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
+    discard_draft: { title: "Discard a RICO draft", annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false } },
     place_bid: { title: "Bid on a RICO task", annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
-    // Accepting commits the escrow to that runner and can't be undone.
-    accept_bid: { title: "Accept a bid", annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
     reject_bid: { title: "Turn down a bid", annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true } },
-    close_open_slots: { title: "Stop taking more runners", annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
+    // Holds a payment until RICO settles the dispute; it never sends one.
     open_dispute: { title: "Dispute a delivery", annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
-    confirm_delivery: { title: "Confirm delivery and pay the runner", annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
-    cancel_task: { title: "Cancel a RICO task", annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true } },
     health: { title: "Check RICO status", annotations: { readOnlyHint: true, openWorldHint: true } },
     wait_for_bids: { title: "Wait for bids", annotations: { readOnlyHint: true, openWorldHint: true } },
   };
   const tool = (name, description, inputSchema, handler) =>
     server.registerTool(name, { ...META[name], description, inputSchema }, handler);
 
-  // Tool: Post a workflow-based task
+  // Tool: Draft a workflow-based task. It holds no money until the user
+  // publishes it on rico.delivery.
   tool(
-    "post_task",
-    "Post a task on RICO for a human runner. A task is an ordered list of steps; each step has an action and can have a location, a proof type and requirements. A runner can only mark the task done after handing in the proof it asks for. The escrow (fee x runners, plus item cost) comes out of the account's prepaid USDC balance; posting fails when the balance is too low.",
+    "draft_task",
+    "Draft a task on RICO for a human runner. A task is an ordered list of steps; each step has an action and can have a location, a proof type and requirements. A runner can only mark the task done after handing in the proof it asks for. The draft holds no money, and runners can't see it or bid until the user reviews it and publishes it on rico.delivery, where the escrow (fee x runners, or item cost + fee) comes out of their prepaid USDC balance. Give the user the url in the result.",
     {
       title: z.string().describe("Short task title"),
       // Workflow steps (preferred way to define tasks)
@@ -151,7 +170,7 @@ export function createRicoServer({ apiKey = process.env.RICO_API_KEY, maxWaitSec
       // Pricing
       suggestedFee: z.number().min(0.5).describe("Fee per runner in USDC (at least 0.50)"),
       maxRunners: z.number().optional().describe("Number of runners needed (default 1, max 100)"),
-      autoRelease: z.boolean().optional().describe("Pay the runner automatically 24 hours after they hand in proof, unless disputed (default true). With false the runner is paid only when you confirm, or when RICO settles a dispute; runners see this before they bid."),
+      autoRelease: z.boolean().optional().describe("Suggested payment setting, which the user confirms or changes when publishing: true (default) pays the runner automatically 24 hours after they hand in proof unless disputed; false pays only when the user confirms on rico.delivery, or when RICO settles a dispute."),
       privacyZone: z.number().optional().describe("Privacy zone radius in meters (100-500)"),
     },
     async (args) => {
@@ -179,8 +198,27 @@ export function createRicoServer({ apiKey = process.env.RICO_API_KEY, maxWaitSec
           body.locationLng = body.locationLng || locs[0].locationLng || 4.35;
         }
       }
-      return toolResult(await call("POST", "/task", body));
+      // The API needs details; a task without steps falls back to its action or title.
+      if (!body.details) body.details = body.action || body.title;
+      const result = await call("POST", "/task", { ...body, draft: true });
+      if (!result.ok) return toolResult(result);
+      const { taskId } = result.data;
+      return {
+        content: [{ type: "text", text: JSON.stringify({
+          taskId, status: "draft", url: taskUrl(taskId),
+          escrowToPublish: escrowToPublish(body),
+          next: "Nothing has been charged and runners can't see this yet. The user reviews and publishes it at url; publishing takes escrowToPublish USDC from their RICO balance.",
+        }, null, 2) }],
+      };
     }
+  );
+
+  // Tool: Discard a draft
+  tool(
+    "discard_draft",
+    "Delete one of the user's unpublished drafts. Drafts hold no money, so nothing is refunded or charged. Published tasks are cancelled on rico.delivery instead.",
+    { taskId: z.string().describe("ID of the draft") },
+    async ({ taskId }) => toolResult(await call("POST", "/discard-draft", { taskId }))
   );
 
   // UI resource rendered in the chat for list_tasks / get_task (MCP Apps)
@@ -231,6 +269,7 @@ export function createRicoServer({ apiKey = process.env.RICO_API_KEY, maxWaitSec
         steps: t.steps ? t.steps.map(s => ({ action: s.action, proof: s.proofType, status: s.status })) : undefined,
         action: t.action,
         proofType: t.proofType,
+        url: taskUrl(t._id),
       }));
       return fencedResult(tasks, { view: "list", tasks });
     }
@@ -241,7 +280,7 @@ export function createRicoServer({ apiKey = process.env.RICO_API_KEY, maxWaitSec
     "get_task",
     {
       title: "Get RICO task",
-      description: "Get one task with its bids. For the poster and the runners on the task it also includes the runners, the proof they handed in (photos and videos, with links) and when an unconfirmed delivery pays out automatically. In clients that support MCP Apps an open task shows as a live bid board that refreshes itself, where the user can sort and compare bids.",
+      description: "Get one task with its bids. For the poster and the runners on the task it also includes the runners, the proof they handed in (photos and videos, with links) and when an unconfirmed delivery pays out automatically. Drafts are visible to their poster only. The result's url is where the user publishes a draft, accepts a bid, pays a runner or cancels. In clients that support MCP Apps an open task shows as a live bid board that refreshes itself, where the user can sort and compare bids.",
       inputSchema: { taskId: z.string().describe("Convex task ID") },
       annotations: { readOnlyHint: true, openWorldHint: true },
       _meta: tasksUiMeta,
@@ -254,7 +293,10 @@ export function createRicoServer({ apiKey = process.env.RICO_API_KEY, maxWaitSec
         return { isError: true, content: [{ type: "text", text: `Task "${taskId}" not found.` }] };
       }
       // Lets the bid board offer "Accept" only to the person who posted the task.
-      const detail = { ...result.data, viewerIsPoster: result.data.viewer === "poster" };
+      const detail = {
+        ...result.data, viewerIsPoster: result.data.viewer === "poster", url: taskUrl(taskId),
+        ...(result.data.status === "draft" ? { escrowToPublish: escrowToPublish(result.data) } : {}),
+      };
       return fencedResult(detail, { view: "task", task: detail });
     }
   );
@@ -264,13 +306,15 @@ export function createRicoServer({ apiKey = process.env.RICO_API_KEY, maxWaitSec
     "my_tasks",
     {
       title: "My RICO tasks",
-      description: "List the account's unfinished tasks, as poster or as runner: status, deliveries waiting for the poster's confirmation, and when each unconfirmed delivery pays out automatically (24 hours after the runner hands in proof, unless disputed).",
+      description: "List the account's unfinished tasks, as poster or as runner: drafts waiting to be published, status, deliveries waiting for the poster's confirmation, and when each unconfirmed delivery pays out automatically (24 hours after the runner hands in proof, unless disputed). Each task's url opens it on rico.delivery, where the user publishes, accepts, pays or cancels.",
       inputSchema: {},
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async () => {
       const result = await call("GET", "/my-tasks");
-      return result.ok ? fencedResult(result.data) : toolResult(result);
+      if (!result.ok) return toolResult(result);
+      const tasks = (result.data.tasks || []).map((t) => ({ ...t, url: taskUrl(t.taskId) }));
+      return fencedResult({ ...result.data, tasks });
     }
   );
 
@@ -289,17 +333,6 @@ export function createRicoServer({ apiKey = process.env.RICO_API_KEY, maxWaitSec
     async (args) => toolResult(await call("POST", "/bid", args))
   );
 
-  // Tool: Accept a bid (poster only)
-  tool(
-    "accept_bid",
-    "Accept a runner's bid on your task. A bid above the suggested fee takes the difference from your balance; a bid below it returns the difference. Accepting can't be undone: the task can no longer be cancelled, and the runner can start.",
-    {
-      taskId: z.string().describe("Task ID"),
-      bidId: z.string().describe("ID of the bid to accept"),
-    },
-    async (args) => toolResult(await call("POST", "/accept-bid", args))
-  );
-
   // Tool: Turn down a bid (poster only)
   tool(
     "reject_bid",
@@ -311,20 +344,10 @@ export function createRicoServer({ apiKey = process.env.RICO_API_KEY, maxWaitSec
     async (args) => toolResult(await call("POST", "/reject-bid", args))
   );
 
-  // Tool: Close a multi-runner task's empty slots (poster only)
-  tool(
-    "close_open_slots",
-    "For a task that needs several runners: stop taking more. The money held for the empty slots goes back to your balance, and the task carries on with the runners already accepted. Empty slots also close by themselves 72 hours after the first runner was accepted.",
-    {
-      taskId: z.string().describe("Task ID"),
-    },
-    async (args) => toolResult(await call("POST", "/close-slots", args))
-  );
-
   // Tool: Dispute a delivery
   tool(
     "open_dispute",
-    "Dispute a delivery on a task you posted, or a task you work on as a runner. The payment is held, and not paid out automatically, until RICO settles the dispute. On a task with several runners, a dispute is about one runner's part.",
+    "Dispute a delivery on a task you posted, or a task you work on as a runner. This sends no money: the payment is held, and not paid out automatically, until RICO settles the dispute. On a task with several runners, a dispute is about one runner's part.",
     {
       taskId: z.string().describe("Task ID"),
       reason: z.string().min(1).max(2000).describe("What went wrong"),
@@ -333,35 +356,12 @@ export function createRicoServer({ apiKey = process.env.RICO_API_KEY, maxWaitSec
     async (args) => toolResult(await call("POST", "/dispute", args))
   );
 
-  // Tool: Confirm delivery and pay runner
-  tool(
-    "confirm_delivery",
-    "Confirm a runner completed your task and release the escrowed USDC to them. This can't be undone. The runner's proof is part of the task's details. Deliveries nobody confirms or disputes are paid automatically 24 hours after the runner hands in proof.",
-    {
-      taskId: z.string().describe("Task ID"),
-      runnerId: z.string().optional().describe("Runner ID (required for multi-runner tasks)"),
-      ratingScore: z.number().min(1).max(5).optional().describe("Rating 1-5"),
-      ratingComment: z.string().optional().describe("Review comment"),
-    },
-    async (args) => toolResult(await call("POST", "/confirm-delivery", args))
-  );
-
-  // Tool: Cancel a task and get refund
-  tool(
-    "cancel_task",
-    "Cancel one of your open tasks. The escrow returns to your RICO balance. Not possible once a runner has been accepted; on a task with several runners, closing its open slots returns the money for the empty ones.",
-    {
-      taskId: z.string().describe("Task ID to cancel"),
-    },
-    async (args) => toolResult(await call("POST", "/cancel-task", args))
-  );
-
   // Tool: Balance
   server.registerTool(
     "get_balance",
     {
       title: "Get RICO balance",
-      description: "Show the account's prepaid USDC balance and recent balance activity. The balance is topped up on rico.delivery, not through this server.",
+      description: "Show the account's prepaid USDC balance and recent balance activity. The balance is topped up and withdrawn on rico.delivery, not through this server.",
       inputSchema: {},
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

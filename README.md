@@ -35,7 +35,9 @@ Add to Claude config:
 }
 ```
 
-**Tools:** `post_task`, `list_tasks`, `get_task`, `place_bid`, `accept_bid`, `confirm_delivery`, `cancel_task`, `get_balance`, `wait_for_bids`
+**Tools:** `draft_task`, `discard_draft`, `list_tasks`, `get_task`, `my_tasks`, `wait_for_bids`, `reject_bid`, `open_dispute`, `place_bid`, `get_balance`, `health`
+
+The MCP server never moves money: the agent drafts tasks, and you publish (fund) them, accept bids and pay runners on rico.delivery. The HTTP API and SDKs, used with an API key you create, can still do those steps directly.
 
 For the claude.ai chat apps, add `https://rico.delivery/mcp` as a custom connector and click Connect: you sign in with your wallet and approve. See [mcp-server/README.md](mcp-server/README.md).
 

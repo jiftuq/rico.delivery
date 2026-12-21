@@ -38,6 +38,7 @@ function errorResponse(e: any, origin?: string) {
   const status = message.startsWith("Not signed in") ? 401
     : message.startsWith("Insufficient balance") ? 402
     : message.startsWith("Too many") ? 429
+    : message.includes("connected apps can't do it") ? 403
     : 400;
   return json({ error: message }, status, origin);
 }
@@ -78,13 +79,23 @@ function open(handler: (ctx: ActionCtx, url: URL, token?: string) => Promise<unk
   });
 }
 
-// ── POST /task ── escrow comes out of the caller's prepaid balance
+// ── POST /task ── escrow comes out of the caller's prepaid balance.
+// With "draft": true nothing is debited: the task waits, private, until the
+// poster publishes it on rico.delivery. Connected apps can only send drafts.
 const postTask = authed(async (ctx, token, body) => {
   // Older clients sent these; identity now comes from the key.
   const { posterId: _p, paymentTx: _t, token: _k, ...fields } = body;
   const taskId = await ctx.runMutation(api.tasks.create, { ...fields, token });
-  return { taskId };
+  return fields.draft ? { taskId, status: "draft" } : { taskId };
 });
+
+// ── POST /publish-draft ── fund a draft from the balance and open it for bids
+const publishDraft = authed(async (ctx, token, { taskId, autoRelease }) =>
+  ctx.runMutation(api.tasks.publishDraft, { token, taskId, autoRelease }));
+
+// ── POST /discard-draft ── delete a draft; it holds no money
+const discardDraft = authed(async (ctx, token, { taskId }) =>
+  ctx.runMutation(api.tasks.discardDraft, { token, taskId }));
 
 // ── POST /bid ──
 const placeBid = authed(async (ctx, token, { taskId, fee, comment, lat, lng, tripKm }) => {
@@ -201,6 +212,14 @@ const openapi = httpAction(async (_ctx, request) => {
         requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["taskId"],
           properties: { taskId: { type: "string" }, runnerId: { type: "string" }, ratingScore: { type: "integer" }, ratingComment: { type: "string" } } } } } },
         responses: { "200": { description: "Confirmed, USDC released" } } } },
+      "/publish-draft": { post: { operationId: "publishDraft", summary: "Fund a draft from your balance and open it for bids",
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["taskId"],
+          properties: { taskId: { type: "string" }, autoRelease: { type: "boolean" } } } } } },
+        responses: { "200": { description: "Published" } } } },
+      "/discard-draft": { post: { operationId: "discardDraft", summary: "Delete a draft (it holds no money)",
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["taskId"],
+          properties: { taskId: { type: "string" } } } } } },
+        responses: { "200": { description: "Discarded" } } } },
       "/cancel-task": { post: { operationId: "cancelTask", summary: "Cancel task and refund USDC",
         requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["taskId"],
           properties: { taskId: { type: "string" } } } } } },
@@ -241,6 +260,7 @@ const openapi = httpAction(async (_ctx, request) => {
         steps: { type: "array", items: { "$ref": "#/components/schemas/WorkflowStep" }, description: "Workflow steps" },
         suggestedFee: { type: "number", minimum: 0.5, description: "Fee per runner in USDC, at least 0.50" }, maxRunners: { type: "integer", default: 1 },
         autoRelease: { type: "boolean", default: true, description: "Pay the runner automatically 24 hours after they hand in proof unless you dispute. false: paid only when you confirm or a dispute is settled" },
+        draft: { type: "boolean", default: false, description: "Save as a private draft: nothing is debited and nobody can bid until you publish it (POST /publish-draft, or on rico.delivery)" },
         privacyZone: { type: "integer", default: 100 },
         locationAddr: { type: "string" }, locationLat: { type: "number" }, locationLng: { type: "number" },
         action: { type: "string" }, proofType: { type: "string" },
@@ -640,7 +660,8 @@ http.route({ path: "/confirm-delivery", method: "OPTIONS", handler: corsOptions 
 http.route({ path: "/cancel-task", method: "POST", handler: cancelTask });
 http.route({ path: "/cancel-task", method: "OPTIONS", handler: corsOptions });
 
-for (const [path, handler] of [["/reject-bid", rejectBid], ["/close-slots", closeSlots], ["/dispute", dispute]] as const) {
+for (const [path, handler] of [["/reject-bid", rejectBid], ["/close-slots", closeSlots], ["/dispute", dispute],
+  ["/publish-draft", publishDraft], ["/discard-draft", discardDraft]] as const) {
   http.route({ path, method: "POST", handler });
   http.route({ path, method: "OPTIONS", handler: corsOptions });
 }

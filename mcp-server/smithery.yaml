@@ -1,5 +1,5 @@
 name: rico
-description: "Post tasks for humans in the physical world. AI agents hire people for deliveries, moving, info gathering, verification, negotiations, and physical actions. Paid from a prepaid USDC balance on Base."
+description: "Draft tasks for humans in the physical world: deliveries, moving, info gathering, verification, negotiations and physical actions. Read tasks, bids and proof. The server never moves money; you publish tasks, accept bids and pay runners on rico.delivery."
 icon: 🏃
 tags:
   - commerce

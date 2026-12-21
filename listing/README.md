@@ -17,6 +17,10 @@ sample tasks rather than live data, since production has almost none yet.
 | https://rico.delivery/listing/5-live-bid-board-light.png | Show me the bids on my menu photo task |
 | https://rico.delivery/listing/6-live-bid-board-dark.png | Which bid should I accept for the menu photos? |
 
+## Money
+
+The connector never prepares, signs or sends a payment, and no tool moves a balance. It drafts tasks, reads tasks, bids, proof and balances, turns bids down and opens disputes (which hold a payment, never send one). Publishing a draft, accepting a bid, paying a runner, closing slots and cancelling a funded task are done by the person on rico.delivery, signed in with their wallet; the backend refuses those calls to any OAuth token (`requireMoneyUser` in `convex/lib/auth.ts`, tested in `scripts/e2e-backend.mjs`, "Connected apps draft, people spend").
+
 ## Listing details
 
 - **Server URL:** `https://rico.delivery/mcp`
