@@ -314,11 +314,55 @@ ok((await c.query(api.oauth.listConnections, { token: appTok })).length === 0, "
 await rejects(c.action(api.oauth.disconnectApp, { token: appTok, clientId: reg4.client_id }), "a connected app cannot disconnect apps", /signed in on rico.delivery/);
 await rejects(c.mutation(api.auth.revokeApiKey, { token: appTok, keyId: k4id }), "a connected app cannot revoke keys", /signed in on rico.delivery/);
 ok(near((await c.query(api.wallet.summary, { token: appTok })).balance, 20), "a connected app can still read the balance");
-const appTask = await task({ token: appTok }, { suggestedFee: 1 });
-ok(!!appTask, "and can still post tasks");
 ok((await c.query(api.oauth.listConnections, { token: m4.token })).length === 1, "the wallet session sees the connected app");
+// ── M6: connected apps draft tasks; only the person moves money ──
+console.log("Connected apps draft, people spend");
+const APP_NO = /connected apps can't do it/;
+const eve = await signIn();
+const app = { token: appTok };
+const before6 = await bal(m4);
+await rejects(task(app, { suggestedFee: 1 }), "a connected app cannot post a funded task", APP_NO);
+const hp6 = await fetch(SITE + "/task", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + appTok },
+  body: JSON.stringify({ title: "x", category: "info", details: "d", taskType: "gather-info", locationAddr: "A 1", suggestedFee: 1 }) });
+ok(hp6.status === 403, "POST /task without draft is refused to a connected app", `HTTP ${hp6.status}`);
+const d1 = await task(app, { suggestedFee: 2, maxRunners: 2, draft: true });
+ok(near(await bal(m4), before6), "a draft takes nothing from the balance");
+ok((await getT(m4, d1))?.status === "draft", "the poster sees the draft");
+ok((await getT(eve, d1)) === null, "a stranger cannot see a draft");
+ok((await c.query(api.tasks.getTask, { taskId: d1 })) === null, "nor can a signed-out visitor");
+ok((await c.query(api.tasks.listOpen, {})).every((t) => t._id !== d1), "drafts are not on the board");
+const mine6 = (await c.query(api.tasks.myTasks, { token: appTok })).find((t) => t.taskId === d1);
+ok(mine6?.status === "draft" && near(mine6.escrowToPublish, 4), "my-tasks lists the draft and what publishing costs", JSON.stringify(mine6?.escrowToPublish));
+await rejects(bid(runner, d1, 2), "nobody can bid on a draft", /Not open/);
+await rejects(c.mutation(api.tasks.publishDraft, { token: appTok, taskId: d1 }), "a connected app cannot publish (fund) a draft", APP_NO);
+await rejects(c.mutation(api.tasks.publishDraft, { token: eve.token, taskId: d1 }), "a stranger cannot publish someone's draft", /Only the poster/);
+await rejects(c.mutation(api.tasks.discardDraft, { token: eve.token, taskId: d1 }), "a stranger cannot discard someone's draft", /no draft/);
+const pub6 = await c.mutation(api.tasks.publishDraft, { token: m4.token, taskId: d1, autoRelease: false });
+ok(near(pub6.escrow, 4) && near(await bal(m4), before6 - 4), "the wallet session publishes: escrow leaves the balance then", `${await bal(m4)}`);
+const d1t = await getT(m4, d1);
+ok(d1t.status === "open" && d1t.autoRelease === false, "the published task is open, with the person's payment choice");
+await rejects(c.mutation(api.tasks.publishDraft, { token: m4.token, taskId: d1 }), "a task cannot be published twice", /isn't a draft/);
+const b6 = await bid(runner, d1, 2);
+await rejects(c.mutation(api.tasks.acceptBid, { token: appTok, taskId: d1, bidId: b6 }), "a connected app cannot accept a bid", APP_NO);
+await rejects(c.mutation(api.tasks.cancel, { token: appTok, taskId: d1 }), "a connected app cannot cancel (refund) a task", APP_NO);
+await rejects(c.mutation(api.tasks.closeSlots, { token: appTok, taskId: d1 }), "a connected app cannot close slots", APP_NO);
+await rejects(c.mutation(api.tasks.confirmDelivery, { token: appTok, taskId: d1, runnerId: runner.userId }), "a connected app cannot pay a runner", APP_NO);
+ok(!!(await c.mutation(api.tasks.rejectBid, { token: appTok, taskId: d1, bidId: b6 })), "a connected app can still turn a bid down");
+await c.mutation(api.tasks.cancel, { token: m4.token, taskId: d1 });
+ok(near(await bal(m4), before6), "the wallet session cancels and gets the escrow back");
+const d2 = await task(app, { suggestedFee: 1, draft: true });
+const hd = await fetch(SITE + "/discard-draft", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + appTok }, body: JSON.stringify({ taskId: d2 }) });
+ok(hd.status === 200 && (await getT(m4, d2)) === null, "a connected app can discard its draft", `HTTP ${hd.status}`);
+const d3 = await task(app, { suggestedFee: 1, draft: true });
+run("tasks:expireDrafts", { now: Date.now() + 8 * 24 * H });
+ok((await getT(m4, d3)) === null, "a draft nobody publishes is deleted after 7 days");
+const k6 = await task({ token: k4 }, { suggestedFee: 1 });
+ok(!!k6 && near(await bal(m4), before6 - 1), "an API key the person created can still post funded tasks");
+await c.mutation(api.tasks.cancel, { token: k4, taskId: k6 });
+
 const w4 = await c.mutation(api.wallet.requestWithdrawal, { token: m4.token, amount: 1 });
 ok(w4.to === m4.acct.address, "the wallet session can withdraw, to its own wallet");
+
 
 // ── M5: the approval page can tell real apps from look-alikes ──
 console.log("Approval page: verified apps and look-alikes");

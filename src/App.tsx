@@ -247,9 +247,12 @@ function proofHint(task:any):string|null{
 }
 const when=(ms:number)=>new Date(ms).toLocaleString([],{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});
 
-function TaskCard({task,userLoc}:{task:any;userLoc:[number,number]|null}){
+function TaskCard({task,userLoc,focus}:{task:any;userLoc:[number,number]|null;focus?:boolean}){
   const t=useLang();const{walletAddr,connect}=useWalletCtx();const{user,userId,token}=useUser(walletAddr);const bids=useBids(task._id);const actions=useTaskActions();const{ensureFunds}=useFunds();
-  const[open,setOpen]=useState(false);const[tab,setTab]=useState<"details"|"chat">("details");
+  const[open,setOpen]=useState(!!focus);
+  // Opened from a link (a connected app hands these out): bring it into view.
+  const cardRef=useRef<HTMLDivElement>(null);useEffect(()=>{if(focus){setOpen(true);cardRef.current?.scrollIntoView({behavior:"smooth",block:"start"})}},[focus]);
+  const[pubAuto,setPubAuto]=useState(task.autoRelease!==false);const[tab,setTab]=useState<"details"|"chat">("details");
   const[bidFee,setBidFee]=useState("");const[bidComment,setBidComment]=useState("");
   const[showRating,setShowRating]=useState<{name:string;runnerId?:string}|null>(null);const[profileId,setProfileId]=useState<Id<"users">|null>(null);
   const[routeKm,setRouteKm]=useState<string|null>(null);const[proofText,setProofText]=useState("");const[uploading,setUploading]=useState(false);
@@ -278,6 +281,10 @@ function TaskCard({task,userLoc}:{task:any;userLoc:[number,number]|null}){
   // A bid above the suggested fee costs the poster the difference: top up the balance first if needed.
   const doAcceptBid=async(bidId:string)=>{if(!walletAddr||!token){await connect();return;}try{const bid=bids.find((b:any)=>b._id===bidId);const extra=bid?(multi?bid.fee-task.suggestedFee:(task.itemCost||0)+bid.fee-task.totalEscrowed):0;if(extra>0)await ensureFunds(extra);await actions.acceptBid({token,taskId:task._id,bidId:bidId as Id<"bids">});hap.double()}catch(e:any){hap.error();alert(errMsg(e))}};
   const doCancel=async()=>{hap.medium();if(!token)return;if(!confirm(`Cancel task? $${total.toFixed(2)} USDC goes back to your RICO balance.`))return;try{await actions.cancelTask({token,taskId:task._id});hap.heavy()}catch(e:any){hap.error();alert(errMsg(e))}};
+  // A draft holds no money. Publishing is where the poster decides to spend: the escrow leaves their balance now.
+  const draftEscrow=multi?task.suggestedFee*maxR:itemCost+task.suggestedFee;
+  const doPublish=async()=>{if(!walletAddr||!token){await connect();return;}if(!confirm(`Publish "${task.title}"? $${draftEscrow.toFixed(2)} USDC goes from your RICO balance into escrow and runners can start bidding.`))return;try{await ensureFunds(draftEscrow);await actions.publishDraft({token,taskId:task._id,autoRelease:pubAuto});hap.success()}catch(e:any){hap.error();alert(errMsg(e))}};
+  const doDiscard=async()=>{if(!token)return;if(!confirm("Discard this draft? It holds no money, so nothing is charged or refunded."))return;try{await actions.discardDraft({token,taskId:task._id});hap.medium()}catch(e:any){hap.error();alert(errMsg(e))}};
   const doSubmitProof=async()=>{if(!isCourier||!token)return;try{await actions.markDelivered({token,taskId:task._id,proofData:proofText||undefined});hap.success();setProofText("")}catch(e:any){hap.error();alert(errMsg(e))}};
   const doReject=async(bidId:string)=>{if(!token)return;if(!confirm("Turn this bid down? It disappears from the list and that runner can't bid on this task again."))return;try{await actions.rejectBid({token,taskId:task._id,bidId:bidId as Id<"bids">});hap.medium()}catch(e:any){hap.error();alert(errMsg(e))}};
   const openSlots=multi?Math.max(0,maxR-(task.acceptedCount||0)):0;
@@ -295,7 +302,7 @@ function TaskCard({task,userLoc}:{task:any;userLoc:[number,number]|null}){
     </div>}
   </div>;
 
-  return <div style={{...S.card,borderLeft:`3px solid ${st.c}`}} onClick={()=>{hap.tap();setOpen(!open)}}>
+  return <div ref={cardRef} style={{...S.card,borderLeft:`3px solid ${st.c}`}} onClick={()=>{hap.tap();setOpen(!open)}}>
     <div style={{display:"flex",justifyContent:"space-between",gap:10,alignItems:"flex-start"}}>
       <div style={{flex:1,minWidth:0}}>
         <div style={S.cardCat}>{CATS.find(c=>c.id===task.category)?.i||"⚡"} {task.category}{!isDel&&task.taskType?` · ${task.taskType}`:""}</div>
@@ -362,6 +369,15 @@ function TaskCard({task,userLoc}:{task:any;userLoc:[number,number]|null}){
           {isDel&&(task.items?.length>0?task.items.map((it:any,i:number)=><div key={i} style={S.escR}><span>🛒 {it.name}</span><span>{it.cost}</span></div>):<div style={S.escR}><span>🛒 {t("items_lbl")}</span><span>{itemCost}</span></div>)}
           <div style={S.escR}><span>{isDel?"🚴 "+t("delivery_lbl"):"🏃 "+t("runner_fee")}{multi?` × ${maxR}`:""}</span><span style={{color:"#00ff87"}}>{task.acceptedFee??task.suggestedFee}{multi?` × ${maxR}`:""}</span></div><div style={{height:1,background:"rgba(255,255,255,0.04)",margin:"4px 0"}}/><div style={S.escR}><span style={{fontWeight:700}}>{t("total")}</span><span style={{fontWeight:700,color:"#fff"}}>${task.totalEscrowed.toFixed(2)} USDC</span></div></div>
 
+        {task.status==="draft"&&isOwner&&<div style={{marginTop:8,padding:14,borderRadius:12,background:"rgba(255,165,0,0.04)",border:"1px solid rgba(255,165,0,0.2)"}}>
+          <div style={{fontSize:13,fontWeight:700,color:"#ffa500",marginBottom:6}}>📝 Draft</div>
+          <div style={{fontSize:12,color:"#999",lineHeight:1.6,marginBottom:10}}>Only you can see this, and nothing has been charged. Publishing puts ${draftEscrow.toFixed(2)} USDC from your RICO balance into escrow and opens the task for bids. Check the steps, addresses and fee first: drafts often come from a connected app.</div>
+          <label style={{display:"flex",gap:8,alignItems:"center",fontSize:12,color:"#ccc",marginBottom:12,cursor:"pointer"}}><input type="checkbox" checked={pubAuto} onChange={e=>setPubAuto(e.target.checked)}/>Pay the runner automatically 24 hours after they hand in proof, unless I dispute</label>
+          <div style={{display:"flex",gap:6}}>
+            <button style={{...S.postBtn,flex:1}} onClick={doPublish}>Publish · ${draftEscrow.toFixed(2)} USDC</button>
+            <button style={{padding:"12px 16px",borderRadius:10,border:"1px solid rgba(255,71,87,0.2)",background:"rgba(255,71,87,0.04)",color:"#ff4757",fontSize:12,fontWeight:600,fontFamily:"'Outfit',sans-serif"}} onClick={doDiscard}>Discard</button>
+          </div>
+        </div>}
         {task.status==="open"&&<div style={{marginTop:8}}>
           {routeKm&&!isOwner&&<div style={{fontSize:11,color:"#00b4ff",padding:"6px 10px",borderRadius:8,background:"rgba(0,180,255,0.05)",border:"1px solid rgba(0,180,255,0.1)",marginBottom:8}}>🛣 {routeKm} {isDel?t("road_km"):t("road_km_single")}</div>}
           <div style={{fontSize:13,fontWeight:600,color:"#fff",marginBottom:8}}>🏷 {t("bids_lbl")} ({bids.length})</div>
@@ -477,8 +493,8 @@ function AgentWorkflows(){
   </div>;
 }
 
-function TaskListView({userLoc}:{userLoc:[number,number]|null}){
-  const t=useLang();const openTasks=useOpenTasks();const{walletAddr}=useWalletCtx();const{userId}=useUser(walletAddr);const activeTasks=useActiveTasks();
+function TaskListView({userLoc,focusId}:{userLoc:[number,number]|null;focusId?:string|null}){
+  const t=useLang();const openTasks=useOpenTasks();const{walletAddr,connect}=useWalletCtx();const{userId}=useUser(walletAddr);const activeTasks=useActiveTasks();
   // Deliveries waiting for this user (as poster) to check: they pay out on their own after 24 hours.
   const myTasks=useMyTasks();
   const toCheck=myTasks.filter((x:any)=>x.role==="poster").flatMap((x:any)=>x.awaitingConfirmation||[]);
@@ -486,19 +502,23 @@ function TaskListView({userLoc}:{userLoc:[number,number]|null}){
   const[cat,setCat]=useState("all");const[search,setSearch]=useState("");
   const all=[...activeTasks.filter(tk=>tk.status!=="open"),...openTasks];
   const unique=all.filter((tk,i,a)=>a.findIndex(x=>x._id===tk._id)===i);
-  const visible=unique.filter(tk=>{if(tk.status==="completed"||tk.status==="cancelled")return false;return(cat==="all"||tk.category===cat||tk.taskType===cat)&&tk.title.toLowerCase().includes(search.toLowerCase())});
+  const visible=unique.filter(tk=>{if(tk.status==="completed"||tk.status==="cancelled")return false;return tk._id===focusId||(cat==="all"||tk.category===cat||tk.taskType===cat)&&tk.title.toLowerCase().includes(search.toLowerCase())});
+  const drafts=activeTasks.filter((tk:any)=>tk.status==="draft"&&tk.posterId===userId).length;
+  const focusMissing=!!focusId&&!unique.some(tk=>tk._id===focusId);
   return <div style={{paddingTop:20}}>
     <div style={{textAlign:"center",marginBottom:24}}>
       <h1 style={{fontSize:28,fontWeight:800,color:"#fff",letterSpacing:1,margin:0}}>{t("tagline")}</h1>
       <p style={{fontSize:15,color:"#00ff87",marginTop:6,fontWeight:500}}>{t("tagline2")}</p>
     </div>
+    {focusMissing&&<div style={{padding:12,borderRadius:12,background:"rgba(255,165,0,0.05)",border:"1px solid rgba(255,165,0,0.2)",marginBottom:14,fontSize:12,color:"#ffa500",lineHeight:1.5}}>{walletAddr?"That task isn't open any more, or it's someone else's draft.":<>Connect the wallet you use with RICO to open this task. <button onClick={connect} style={{marginLeft:6,fontSize:12,color:"#000",background:"#ffa500",border:"none",borderRadius:8,padding:"4px 10px",fontWeight:700}}>Connect</button></>}</div>}
+    {drafts>0&&<div style={{padding:12,borderRadius:12,background:"rgba(255,165,0,0.05)",border:"1px solid rgba(255,165,0,0.2)",marginBottom:14,fontSize:12,color:"#ffa500",lineHeight:1.5}}>📝 {drafts===1?"1 draft is":`${drafts} drafts are`} waiting for you to review. Nothing is charged until you publish.</div>}
     {toCheck.length>0&&<div style={{padding:12,borderRadius:12,background:"rgba(0,180,255,0.05)",border:"1px solid rgba(0,180,255,0.2)",marginBottom:14,fontSize:12,color:"#00b4ff",lineHeight:1.5}}>📸 {toCheck.length===1?"1 delivery is":`${toCheck.length} deliveries are`} waiting for you to check the proof.{soonest?` The next automatic payment is ${when(soonest)}, unless you confirm or open a dispute before then.`:" Confirm to pay the runner, or open a dispute."}</div>}
     <AgentWorkflows/>
     <h2 style={{fontSize:22,fontWeight:700,color:"#fff"}}>{t("live_tasks")}</h2>
     <p style={{fontSize:12,color:"#3a3a4a",marginTop:2}}>{openTasks.length} {t("open_tap")}</p>
     <div style={{display:"flex",alignItems:"center",gap:8,background:"rgba(255,255,255,0.015)",border:"1px solid rgba(255,255,255,0.035)",borderRadius:12,padding:"0 14px",marginTop:12,marginBottom:10}}><span>🔍</span><input style={{flex:1,background:"none",border:"none",color:"#fff",fontSize:14,padding:"12px 0",fontFamily:"'Outfit',sans-serif"}} placeholder={t("search")} value={search} onChange={e=>setSearch(e.target.value)}/></div>
     <div style={{display:"flex",gap:6,marginBottom:14,overflowX:"auto",WebkitOverflowScrolling:"touch",paddingBottom:4}}>{CATS.map(c=><button key={c.id} onClick={()=>setCat(c.id)} style={{...S.catBtn,...(cat===c.id?S.catAct:{}),whiteSpace:"nowrap"}}>{c.i} {c.l}</button>)}</div>
-    {visible.map(tk=><TaskCard key={tk._id} task={tk} userLoc={userLoc}/>)}
+    {visible.map(tk=><TaskCard key={tk._id} task={tk} userLoc={userLoc} focus={tk._id===focusId}/>)}
     {visible.length===0&&<div style={S.empty}>{t("no_tasks")}</div>}
   </div>;
 }
@@ -759,7 +779,7 @@ function WalletView(){
 
     {apps.length>0&&<div style={{background:"rgba(255,255,255,0.015)",border:"1px solid rgba(255,255,255,0.04)",borderRadius:16,padding:20,marginTop:12}}>
       <div style={{fontSize:15,fontWeight:600,color:"#fff"}}>🔗 Connected apps</div>
-      <div style={{fontSize:11,color:"#555",marginTop:6,lineHeight:1.5}}>Apps you allowed to act for you and spend this balance.</div>
+      <div style={{fontSize:11,color:"#555",marginTop:6,lineHeight:1.5}}>Apps you allowed to draft tasks and read your account. They can't move money: you publish, accept and pay here.</div>
       {apps.map((a:any)=><div key={a.clientId} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"8px 0",borderTop:"1px solid rgba(255,255,255,0.03)",marginTop:8,fontSize:12,color:"#888"}}><span>{a.label} <span style={{color:"#555"}}>· since {new Date(a.since).toLocaleDateString()}</span></span><button style={{background:"none",border:"none",color:"#ff4757",fontSize:11,cursor:"pointer"}} onClick={()=>{if(confirm(`Disconnect "${a.label}"? It will stop working until you connect it again.`))act("key",()=>disconnectApp(a.clientId))}}>Disconnect</button></div>)}
     </div>}
 
@@ -991,17 +1011,18 @@ function HowView(){
 
     {/* MCP Tools */}
     <div style={{margin:"0 0 20px"}}>
-      {sectionHead("MCP Tools","Available via npx rico-mcp-server")}
+      {sectionHead("MCP Tools","rico.delivery/mcp or npx rico-mcp-server. They never move money: you publish, accept and pay here.")}
       <div style={{borderRadius:12,overflow:"hidden",border:`1px solid ${amberDim}0.06)`}}>
         {[
-          {n:"post_task",d:"Create a workflow job with steps, locations, proof requirements."},
+          {n:"draft_task",d:"Draft a workflow job with steps, locations, proof requirements. You review and publish it here."},
+          {n:"my_tasks",d:"Your drafts and unfinished jobs, and what is waiting on whom."},
           {n:"list_tasks",d:"Browse all open jobs that runners can bid on."},
           {n:"get_task",d:"Get full job details including bids, status, proof files."},
           {n:"place_bid",d:"Place a bid on an open job as a runner."},
-          {n:"accept_bid",d:"Accept a runner's bid."},
+          {n:"reject_bid",d:"Turn down a runner's bid."},
           {n:"wait_for_bids",d:"Subscribe via SSE and block until bids arrive. Auto-reconnects on timeout."},
-          {n:"confirm_delivery",d:"Confirm completion + release USDC payout. Optional 1-5 star rating."},
-          {n:"cancel_task",d:"Cancel an open job and get full USDC refund."},
+          {n:"open_dispute",d:"Hold a payment until RICO looks at a delivery."},
+          {n:"get_balance",d:"Read your prepaid USDC balance."},
           {n:"health",d:"Check server status."},
         ].map((tool,i)=><div key={i} style={{display:"flex",gap:12,padding:"10px 14px",background:i%2===0?`${amberDim}0.01)`:"transparent",borderBottom:`1px solid ${amberDim}0.03)`}}>
           <div style={{fontSize:11,fontWeight:600,color:amber,fontFamily:"monospace",minWidth:120,flexShrink:0}}>{tool.n}</div>
@@ -1056,7 +1077,9 @@ function HowView(){
 }
 
 export default function App(){
-  const[view,setView]=useState(()=>({"/oauth/authorize":"oauth","/privacy":"privacy"} as Record<string,string>)[window.location.pathname]||"how");const userLoc=useGPS();const[toast,setToast]=useState<string|null>(null);
+  // ?task=<id> opens that task (links from connected apps: drafts to publish, bids to accept, deliveries to pay).
+  const[focusId]=useState(()=>new URLSearchParams(window.location.search).get("task"));
+  const[view,setView]=useState(()=>({"/oauth/authorize":"oauth","/privacy":"privacy"} as Record<string,string>)[window.location.pathname]||(focusId?"home":"how"));const userLoc=useGPS();const[toast,setToast]=useState<string|null>(null);
   const[lang,setLang]=useState<Lang>(()=>detectLang());
   const[showLangMenu,setShowLangMenu]=useState(false);
   const[walletAddr,setWalletAddr]=useState<string|null>(null);
@@ -1088,7 +1111,7 @@ export default function App(){
       </div>
     </header>
     <main className="dz-main"><ViewBoundary resetKey={view}>
-      {(view==="home"||view==="tasks")&&<TaskListView userLoc={userLoc}/>}
+      {(view==="home"||view==="tasks")&&<TaskListView userLoc={userLoc} focusId={focusId}/>}
       {view==="post"&&<PostView userLoc={userLoc}/>}
       {view==="wallet"&&<WalletView/>}
       {view==="oauth"&&<ConsentView walletAddr={walletAddr} connect={connect}/>}

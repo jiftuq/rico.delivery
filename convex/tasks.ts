@@ -2,7 +2,7 @@ import { internalMutation, mutation, query, MutationCtx, QueryCtx } from "./_gen
 import { internal } from "./_generated/api";
 import { ConvexError, v } from "convex/values";
 import { Doc, Id } from "./_generated/dataModel";
-import { requireUser, userForToken } from "./lib/auth";
+import { requireMoneyUser, requireUser, userForToken } from "./lib/auth";
 import { MIN_FEE_MICRO, MIN_WITHDRAWAL_MICRO, credit, debit, feeOn, fmt, fromMicro, toMicro } from "./lib/money";
 import { bidView, clampZone, runnerView, taskView, viewerOf } from "./lib/privacy";
 import { describeNeed, proofNeeded, requireProof } from "./lib/proof";
@@ -20,6 +20,10 @@ import { enqueueWithdrawal } from "./wallet";
 // exactly, everyone else sees the area only and no positions.
 //
 // A task's life:
+//   draft         written by a connected app (the Claude connector) or saved
+//                 for later. Holds no money, takes no bids and only its poster
+//                 can see it. The poster funds and publishes it on
+//                 rico.delivery (publishDraft), or discards it.
 //   open          taking bids. Multi-runner tasks stay open while slots fill;
 //                 runners accepted early can already work and deliver.
 //   in_progress   a runner (or every slot) is taken; work not yet delivered.
@@ -41,6 +45,10 @@ const DELIVER_WITHIN_MS = 4 * HOUR;
 const FILL_SLOTS_WITHIN_MS = 72 * HOUR;
 /** Tasks one account can have open at once. */
 const MAX_OPEN_TASKS = 20;
+/** Unpublished drafts one account can hold at once. */
+const MAX_DRAFTS = 20;
+/** A draft nobody publishes is deleted after this long. */
+const DRAFT_TTL_MS = 7 * 24 * HOUR;
 
 // Size limits for everything a task can carry. They keep any one task small,
 // so the public list can never grow past what a query may read.
@@ -86,6 +94,18 @@ function checkPosition(lat: number | undefined, lng: number | undefined, what: s
 }
 
 /** Tasks posted before prepaid balances hold no verified funds. */
+/** What a task holds in escrow when it is funded: fee x runners, or item cost + fee for one runner. */
+function escrowFor(t: { suggestedFee: number; itemCost?: number; maxRunners?: number }) {
+  const feeMicro = toMicro(t.suggestedFee, "Fee");
+  return (t.maxRunners || 1) > 1 ? feeMicro * (t.maxRunners || 1) : toMicro(t.itemCost || 0, "Item cost") + feeMicro;
+}
+
+async function openTaskCount(ctx: MutationCtx, posterId: Id<"users">) {
+  const openNow = await ctx.db.query("tasks")
+    .withIndex("by_poster_status", (q) => q.eq("posterId", posterId).eq("status", "open")).take(MAX_OPEN_TASKS);
+  return openNow.length;
+}
+
 function requireFunded(task: Doc<"tasks">) {
   if (task.escrowMicro === undefined) {
     throw new ConvexError("This task was posted before prepaid balances and holds no funds. Cancel it and post it again.");
@@ -289,9 +309,13 @@ export const create = mutation({
     // false: no automatic payment; a delivery is only paid when the poster
     // confirms or a dispute is settled. Runners see this before they bid.
     autoRelease: v.optional(v.boolean()),
+    // true: save the task as a draft. Nothing is debited and nobody else sees
+    // it until the poster publishes it on rico.delivery. Connected apps can
+    // only create drafts.
+    draft: v.optional(v.boolean()),
   },
-  handler: async (ctx, { token, ...args }) => {
-    const poster = await requireUser(ctx, token);
+  handler: async (ctx, { token, draft, ...args }) => {
+    const poster = draft ? await requireUser(ctx, token) : await requireMoneyUser(ctx, token, "Posting a funded task");
 
     // ── Size limits on everything the task carries ──
     clip(args.title, LIMITS.title, "Title"); clip(args.details, LIMITS.details, "Details");
@@ -336,9 +360,13 @@ export const create = mutation({
     const totalMicro = maxRunners > 1 ? feeMicro * maxRunners : itemMicro + feeMicro;
 
     // ── How much one account can post ──
-    const openNow = await ctx.db.query("tasks")
-      .withIndex("by_poster_status", (q) => q.eq("posterId", poster._id).eq("status", "open")).take(MAX_OPEN_TASKS);
-    if (openNow.length >= MAX_OPEN_TASKS) {
+    if (draft) {
+      const drafts = await ctx.db.query("tasks")
+        .withIndex("by_poster_status", (q) => q.eq("posterId", poster._id).eq("status", "draft")).take(MAX_DRAFTS);
+      if (drafts.length >= MAX_DRAFTS) {
+        throw new ConvexError(`You already have ${MAX_DRAFTS} drafts. Publish or discard some on rico.delivery first.`);
+      }
+    } else if (await openTaskCount(ctx, poster._id) >= MAX_OPEN_TASKS) {
       throw new ConvexError(`You already have ${MAX_OPEN_TASKS} open tasks. Wait until some are taken, or cancel some, before posting more.`);
     }
     await rateLimit(ctx, "post", poster._id);
@@ -348,10 +376,11 @@ export const create = mutation({
       taskType,
       privacyZone: clampZone(args.privacyZone),
       itemCost, suggestedFee: args.suggestedFee, items: args.items,
-      totalEscrowed: fromMicro(totalMicro), escrowMicro: totalMicro,
+      // A draft holds nothing; publishDraft takes the escrow.
+      totalEscrowed: draft ? 0 : fromMicro(totalMicro), escrowMicro: draft ? 0 : totalMicro,
       posterId: poster._id, posterName: poster.displayName,
       maxRunners, acceptedCount: 0, completedCount: 0, bidCount: 0,
-      status: "open", createdAt: Date.now(),
+      status: draft ? "draft" : "open", createdAt: Date.now(),
       ...(args.autoRelease === false ? { autoRelease: false } : {}),
     };
 
@@ -378,14 +407,63 @@ export const create = mutation({
       if (steps) doc.steps = steps;
     }
 
+    const taskId = await ctx.db.insert("tasks", doc);
+    if (draft) {
+      await bump(ctx, "tasks.status.draft", 1);
+      return taskId;
+    }
     // Take the escrow and create the task together: if the balance cannot
     // cover it, debit throws and no task is created.
-    const taskId = await ctx.db.insert("tasks", doc);
     await debit(ctx, poster._id, totalMicro, "escrow", { taskId });
     await ctx.db.patch(poster._id, { tasksPosted: poster.tasksPosted + 1 });
     await bump(ctx, "tasks.total", 1);
     await bump(ctx, "tasks.status.open", 1);
     return taskId;
+  },
+});
+
+/**
+ * The poster funds a draft and puts it on the board. The escrow comes out of
+ * their balance now; if it can't cover it, nothing changes. This is the step
+ * where the person decides to spend, so connected apps can't take it.
+ */
+export const publishDraft = mutation({
+  args: {
+    token: v.string(), taskId: v.id("tasks"),
+    // The poster's choice on rico.delivery; leaves the draft's setting as is when omitted.
+    autoRelease: v.optional(v.boolean()),
+  },
+  handler: async (ctx, { token, taskId, autoRelease }) => {
+    const poster = await requireMoneyUser(ctx, token, "Publishing a task");
+    const task = await ctx.db.get(taskId);
+    if (!task || task.posterId !== poster._id) throw new ConvexError("Only the poster can publish this draft");
+    if (task.status !== "draft") throw new ConvexError("This task isn't a draft any more");
+    if (await openTaskCount(ctx, poster._id) >= MAX_OPEN_TASKS) {
+      throw new ConvexError(`You already have ${MAX_OPEN_TASKS} open tasks. Wait until some are taken, or cancel some, before publishing more.`);
+    }
+    const totalMicro = escrowFor(task);
+    await patchTask(ctx, taskId, {
+      status: "open", createdAt: Date.now(),
+      escrowMicro: totalMicro, totalEscrowed: fromMicro(totalMicro),
+      ...(autoRelease === undefined ? {} : { autoRelease: autoRelease ? undefined : false }),
+    });
+    await debit(ctx, poster._id, totalMicro, "escrow", { taskId });
+    await ctx.db.patch(poster._id, { tasksPosted: poster.tasksPosted + 1 });
+    await bump(ctx, "tasks.total", 1);
+    return { taskId, escrow: fromMicro(totalMicro) };
+  },
+});
+
+/** Delete one of your drafts. It never held money, so nothing moves. */
+export const discardDraft = mutation({
+  args: { token: v.string(), taskId: v.id("tasks") },
+  handler: async (ctx, { token, taskId }) => {
+    const poster = await requireUser(ctx, token);
+    const task = await ctx.db.get(taskId);
+    if (!task || task.posterId !== poster._id || task.status !== "draft") throw new ConvexError("You have no draft with that ID");
+    await ctx.db.delete(taskId);
+    await bump(ctx, "tasks.status.draft", -1);
+    return { ok: true };
   },
 });
 
@@ -462,7 +540,7 @@ export const rejectBid = mutation({
 export const acceptBid = mutation({
   args: { token: v.string(), taskId: v.id("tasks"), bidId: v.id("bids") },
   handler: async (ctx, { token, taskId, bidId }) => {
-    const poster = await requireUser(ctx, token);
+    const poster = await requireMoneyUser(ctx, token, "Accepting a bid");
     const posterId = poster._id;
     const task = await ctx.db.get(taskId);
     if (!task || task.posterId !== posterId) throw new ConvexError("Cannot accept");
@@ -524,7 +602,7 @@ export const acceptBid = mutation({
 export const closeSlots = mutation({
   args: { token: v.string(), taskId: v.id("tasks") },
   handler: async (ctx, { token, taskId }) => {
-    const poster = await requireUser(ctx, token);
+    const poster = await requireMoneyUser(ctx, token, "Closing open slots");
     const task = await ctx.db.get(taskId);
     if (!task || task.posterId !== poster._id) throw new ConvexError("Only the poster can close this task's slots");
     if (!isMultiRunner(task)) throw new ConvexError("Only tasks for more than one runner have slots to close");
@@ -603,7 +681,7 @@ export const confirmDelivery = mutation({
     ratingScore: v.optional(v.number()), ratingComment: v.optional(v.string()),
   },
   handler: async (ctx, { token, taskId, runnerId, ratingScore, ratingComment }) => {
-    const poster = await requireUser(ctx, token);
+    const poster = await requireMoneyUser(ctx, token, "Confirming a delivery");
     const posterId = poster._id;
     const task = await ctx.db.get(taskId);
     if (!task) throw new ConvexError("Task not found");
@@ -632,7 +710,7 @@ export const confirmDelivery = mutation({
 export const cancel = mutation({
   args: { token: v.string(), taskId: v.id("tasks") },
   handler: async (ctx, { token, taskId }) => {
-    const poster = await requireUser(ctx, token);
+    const poster = await requireMoneyUser(ctx, token, "Cancelling a task");
     const task = await ctx.db.get(taskId);
     if (!task || task.status !== "open" || task.posterId !== poster._id) throw new ConvexError("Cannot cancel");
     if ((task.acceptedCount || 0) > 0) {
@@ -807,6 +885,19 @@ export const closeStaleSlots = internalMutation({
 // instead; it is accepted and ignored so they degrade instead of erroring
 // while a deploy is in flight.
 
+/** Delete drafts nobody published within DRAFT_TTL_MS. They hold no money. */
+export const expireDrafts = internalMutation({
+  args: later,
+  handler: async (ctx, args) => {
+    const now = args.now ?? Date.now();
+    const stale = await ctx.db.query("tasks").withIndex("by_status", (q) => q.eq("status", "draft"))
+      .filter((q) => q.lt(q.field("createdAt"), now - DRAFT_TTL_MS)).take(100);
+    for (const t of stale) await ctx.db.delete(t._id);
+    if (stale.length) await bump(ctx, "tasks.status.draft", -stale.length);
+    if (stale.length === 100) await ctx.scheduler.runAfter(0, internal.tasks.expireDrafts, { now });
+  },
+});
+
 async function caller(ctx: QueryCtx, token?: string) {
   return token ? await userForToken(ctx, token) : null;
 }
@@ -830,7 +921,7 @@ export const listOpen = query({
   },
 });
 
-const ACTIVE = ["open", "in_progress", "delivered", "disputed"];
+const ACTIVE = ["draft", "open", "in_progress", "delivered", "disputed"];
 
 /** The tasks a user posted or is running that aren't finished yet. */
 async function activeTasksOf(ctx: QueryCtx, userId: Id<"users">) {
@@ -886,6 +977,8 @@ export const myTasks = query({
         fee: t.acceptedFee ?? t.suggestedFee, escrow: fromMicro(t.escrowMicro ?? 0),
         maxRunners: t.maxRunners || 1, acceptedCount: t.acceptedCount || 0, bidCount: t.bidCount,
         proofNeeded: need,
+        // A draft: what publishing it on rico.delivery will take from the balance.
+        ...(t.status === "draft" ? { escrowToPublish: fromMicro(escrowFor(t)) } : {}),
         ...(role === "poster" ? {
           awaitingConfirmation: delivered,
           disputedRunners: multi ? runners.filter((r) => r.status === "disputed").map((r) => r.runnerId) : undefined,
@@ -906,7 +999,9 @@ export const getTask = query({
     const task = await ctx.db.get(taskId);
     if (!task) return null;
     const user = await caller(ctx, token);
-    return taskView(task, await viewerOf(ctx, task, user?._id));
+    const viewer = await viewerOf(ctx, task, user?._id);
+    if (task.status === "draft" && viewer !== "poster") return null; // drafts are private
+    return taskView(task, viewer);
   },
 });
 
@@ -1012,7 +1107,7 @@ export const rebuildStats = internalMutation({
     }
     const page = await ctx.db.query("tasks").paginate({ numItems: 50, cursor: cursor ?? null });
     for (const t of page.page) {
-      await bump(ctx, "tasks.total", 1);
+      if (t.status !== "draft") await bump(ctx, "tasks.total", 1);
       await bump(ctx, `tasks.status.${t.status}`, 1);
       await bump(ctx, "fees.micro", t.feeMicro ?? 0);
     }

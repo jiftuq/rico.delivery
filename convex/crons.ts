@@ -17,6 +17,9 @@ crons.interval("process withdrawals", { minutes: 5 }, internal.payments.processW
 
 crons.interval("purge expired sign-ins", { hours: 6 }, internal.auth.purgeExpired, {});
 
+// Drafts nobody published within 7 days (they hold no money)
+crons.interval("expire unpublished drafts", { hours: 6 }, internal.tasks.expireDrafts, {});
+
 // Uploads that never became proof (lib/proof.ts, proofs.sweepUploads)
 crons.interval("delete unattached uploads", { minutes: 5 }, internal.proofs.sweepUploads, {});
 crons.interval("purge expired oauth codes", { hours: 1 }, internal.oauth.purgeCodes, {});

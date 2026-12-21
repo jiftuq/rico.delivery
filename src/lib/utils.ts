@@ -20,6 +20,7 @@ export const CATS = [
 ];
 
 export const STS: Record<string, { l: string; c: string; bg: string }> = {
+  draft: { l: "DRAFT", c: "#ffa500", bg: "rgba(255,165,0,0.06)" },
   open: { l: "BIDDING", c: "#00ff87", bg: "rgba(0,255,135,0.07)" },
   in_progress: { l: "LIVE", c: "#ffd000", bg: "rgba(255,208,0,0.07)" },
   delivered: { l: "CONFIRM", c: "#00b4ff", bg: "rgba(0,180,255,0.07)" },

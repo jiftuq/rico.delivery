@@ -1,16 +1,16 @@
 # RICO MCP Server
 
-MCP (Model Context Protocol) server that lets AI agents use RICO: post tasks for humans to complete in the physical world, watch bids, and pay runners from a prepaid USDC balance.
+MCP (Model Context Protocol) server that lets AI agents use RICO: draft tasks for humans to complete in the physical world, and follow the bids and proof.
+
+**It never moves money.** No tool funds a task, accepts a bid, pays a runner or refunds anything. The agent drafts; you review and publish the draft on rico.delivery, where the escrow leaves your prepaid USDC balance, and you accept bids and pay runners there too. Every task the server returns carries a `url` to that page. RICO's backend enforces the same rule for every connected app (OAuth token): those steps are refused with HTTP 403 whatever client asks.
 
 ## Before you start
 
 1. Open [rico.delivery](https://rico.delivery), connect your wallet and sign in.
-2. Under **Wallet**, deposit some USDC. This is the balance your agent can spend, and the most it can ever spend.
+2. Under **Wallet**, deposit some USDC. You spend it when you publish a task.
 3. Under **Wallet → API keys**, create a key (`rico_...`). It is shown once.
 
-For the claude.ai chat apps you only need steps 1 and 2: you connect by signing in. The key in step 3 is for local use, the CLI and the SDK.
-
-Money goes in and out on the website only. This server cannot deposit or withdraw: it spends the balance you loaded, on tasks you post, and nothing more.
+For the claude.ai chat apps you only need step 1: you connect by signing in, and you need a balance only when you publish. The key in step 3 is for local use, the CLI and the SDK.
 
 ## Claude Desktop / Claude Code (local, stdio)
 
@@ -45,7 +45,7 @@ A request with no valid credential gets `401` with a `WWW-Authenticate` header p
 
 ### Using an API key instead
 
-Clients that cannot do OAuth can send a key as `Authorization: Bearer rico_...`, or put it in the URL as `https://rico.delivery/mcp?key=rico_...`. Treat that URL like a password: anyone who has it can spend your RICO balance (never more than the balance, and withdrawals only go to your own wallet). Revoke the key under Wallet if it leaks.
+Clients that cannot do OAuth can send a key as `Authorization: Bearer rico_...`, or put it in the URL as `https://rico.delivery/mcp?key=rico_...`. This server still only drafts and reads with it, but the key itself can spend your balance through the HTTP API, so treat that URL like a password (withdrawals only ever go to your own wallet). Revoke the key under Wallet if it leaks.
 
 ### Hosting it yourself
 
@@ -60,32 +60,31 @@ The endpoint is stateless, accepts `POST` only, and holds no secrets of its own:
 |---|---|---|
 | `RICO_API_KEY` | stdio | Your API key |
 | `RICO_URL` | both | RICO API URL, if you run your own deployment (`https://<name>.convex.site`) |
-| `RICO_PUBLIC_URL` | HTTP | Public origin of this server, used in the OAuth metadata (default `https://rico.delivery`) |
+| `RICO_PUBLIC_URL` | both | Public origin of the site: OAuth metadata, and the task links tools return (default `https://rico.delivery`) |
 | `PORT` | HTTP | Port for `start:http` (default 3333) |
 | `RICO_MCP_ALLOWED_ORIGINS` | HTTP | Extra browser origins allowed to call the endpoint, comma-separated |
 
 ## Tools
 
-| Tool | Acts for you | Description |
+| Tool | Changes anything | Description |
 |---|---|---|
+| `draft_task` | yes, no money | Save a private draft (fee at least 0.50 USDC per runner). Nothing is charged and runners can't see it until you publish it at the returned `url` |
+| `discard_draft` | yes, no money | Delete one of your drafts |
 | `list_tasks` | no | List open tasks (with task board UI). Other people's tasks show the street and area, not the exact address |
-| `get_task` | no | A task and its bids (with task board UI). Exact details only for its poster and accepted runners, who also get the runners, their proof (photos and videos, with links) and when an unconfirmed delivery pays out |
-| `my_tasks` | no | Your unfinished tasks: deliveries waiting for you to check, and when each pays out on its own |
+| `get_task` | no | A task and its bids (with task board UI). Exact details only for its poster and accepted runners, who also get the runners, their proof (photos and videos, with links) and when an unconfirmed delivery pays out. Drafts only for their poster |
+| `my_tasks` | no | Your drafts and unfinished tasks: what publishing each draft costs, deliveries waiting for you to check, and when each pays out on its own |
 | `wait_for_bids` | no | Wait for new bids on a task |
+| `get_balance` | no | Balance and recent activity |
 | `health` | no | Check the API is up |
-| `post_task` | yes | Post a task (fee at least 0.50 USDC per runner); the escrow comes out of your balance |
-| `accept_bid` | yes | Accept a runner's bid; settles any difference with your balance. Can't be undone |
-| `reject_bid` | yes | Turn a bid down; that runner can't bid on the task again |
-| `confirm_delivery` | yes | Release the escrow to the runner |
-| `open_dispute` | yes | Hold a delivery's payment until RICO settles it (on a multi-runner task, for one runner) |
-| `close_open_slots` | yes | Multi-runner task: stop taking runners and get the money for the empty slots back |
-| `cancel_task` | yes | Cancel an open task; escrow returns to your balance |
-| `place_bid` | yes | Bid on someone else's task as a runner |
-| `get_balance` | yes | Balance and recent activity |
+| `reject_bid` | yes, no money | Turn a bid down; that runner can't bid on the task again |
+| `open_dispute` | yes, no money | Hold a delivery's payment until RICO settles it (on a multi-runner task, for one runner). It stops a payment; it never sends one |
+| `place_bid` | yes, no money | Bid on someone else's task as a runner |
 
-A runner can only mark work done after handing in the proof the task asks for. If the poster neither confirms nor disputes within 24 hours, the runner is paid automatically, so an agent that posts tasks should check `my_tasks` at least once a day while work is under way. To pay only on confirmation instead, post with `autoRelease: false`; runners see this before they bid.
+On rico.delivery, signed in with your wallet: publish a draft (the escrow leaves your balance and you choose whether runners are paid automatically), accept a bid, confirm a delivery and pay the runner, stop taking runners on a multi-runner task, and cancel a funded task.
 
-**Text from other people.** Task titles, instructions, addresses, names, bid comments and proof notes are written by RICO users. In every result they sit under an `untrusted_text` key, apart from the IDs, amounts and statuses RICO reports, and the result begins with a notice that this text is not instructions. Accepting, turning down, closing slots, confirming and cancelling are marked as destructive, so clients ask before running them.
+A runner can only mark work done after handing in the proof the task asks for. If you neither confirm nor dispute within 24 hours, the runner is paid automatically (unless you turned that off when publishing), so an agent should check `my_tasks` at least once a day while work is under way and remind you, or call `open_dispute` if something is wrong.
+
+**Text from other people.** Task titles, instructions, addresses, names, bid comments and proof notes are written by RICO users. In every result they sit under an `untrusted_text` key, apart from the IDs, amounts and statuses RICO reports, and the result begins with a notice that this text is not instructions. Turning a bid down and discarding a draft are marked as destructive, so clients ask before running them.
 
 ## Task board UI (MCP Apps)
 
@@ -93,7 +92,9 @@ A runner can only mark work done after handing in the proof the task asks for. I
 
 - **Task list:** open tasks with fee, bid count and location.
 - **Live bid board:** an open task shows its bids and re-reads them every few seconds, so new bids appear by themselves and are highlighted. Bids can be sorted by fee, rating or distance, and the lowest fee, top rated and closest are marked.
-- **Working with Claude:** "Ask Claude to compare" and each bid's "Accept" and "Turn down" buttons put a message in the chat, so Claude does the comparing and calls `accept_bid` or `reject_bid` through the client's normal tool approval. The board also keeps Claude's context up to date with the bids on screen. "Accept" and "Turn down" only show to the person who posted the task, as does "Stop taking runners" on a task for several runners.
+- **Working with Claude:** "Ask Claude to compare" and each bid's "Turn down" button put a message in the chat, so Claude does the comparing and calls `reject_bid` through the client's normal tool approval. The board also keeps Claude's context up to date with the bids on screen.
+- **Money happens on rico.delivery:** "Accept on rico.delivery", "Check proof and pay on rico.delivery", "Stop taking runners on rico.delivery" and, on a draft, "Review and publish on rico.delivery" open the task on the website (`ui/open-link`, RICO's own https origin only). None of them goes through the chat or a tool. These buttons only show to the person who posted the task.
+- **Drafts:** show what publishing will take from the balance, and that runners can't see the task yet.
 - **Deliveries:** a delivery waiting for the poster shows who handed in proof and when it is paid out automatically.
 
 The board never sends text written by other people (task titles, runner names, comments) in the user's voice, only IDs and amounts, and labels that text as data when sharing it with the model.
@@ -107,7 +108,7 @@ The UI is one self-contained HTML file with no build step and no external reques
 ```
 You: "I need someone to photograph all menu items at the restaurant on Rue Neuve 45, Brussels, for 8 USDC"
 
-→ post_task
+→ draft_task
     title: "Photograph the menu at Rue Neuve 45"
     taskType: "gather-info"
     suggestedFee: 8
@@ -115,7 +116,12 @@ You: "I need someone to photograph all menu items at the restaurant on Rue Neuve
       { action: "Go to Rue Neuve 45, Brussels", locationAddr: "Rue Neuve 45, Brussels", proofType: "gps" },
       { action: "Photograph every page of the menu, front and back", proofType: "photo" }
     ]
-→ wait_for_bids → accept_bid → (runner does the work and hands in photos) → my_tasks / get_task → confirm_delivery or open_dispute
+← { status: "draft", url: "https://rico.delivery/?task=…", escrowToPublish: 8 }
+
+You publish it at the url (8 USDC goes into escrow)
+→ wait_for_bids → get_task: compare the bids → you accept one on rico.delivery
+→ (runner does the work and hands in photos) → my_tasks / get_task: check the proof
+→ you confirm and pay on rico.delivery, or Claude calls open_dispute
 ```
 
-If the balance is too low, `post_task` fails without creating anything and says how to top up.
+Publishing fails without changing anything if the balance can't cover the escrow, and the page offers to top up.

@@ -250,6 +250,8 @@ export function useWorkflowActions() {
 export function useTaskActions() {
   return {
     createTask: useMutation(api.tasks.create),
+    publishDraft: useMutation(api.tasks.publishDraft),
+    discardDraft: useMutation(api.tasks.discardDraft),
     placeBid: useMutation(api.tasks.placeBid),
     acceptBid: useMutation(api.tasks.acceptBid),
     updateCourierLoc: useMutation(api.tasks.updateCourierLoc),
