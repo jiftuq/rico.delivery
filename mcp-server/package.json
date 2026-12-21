@@ -5,8 +5,9 @@
   "main": "server.js",
   "type": "module",
   "bin": {
-    "rico-mcp": "./index.js",
-    "rico-mcp-http": "./http.js"
+    "rico-mcp-server": "index.js",
+    "rico-mcp": "index.js",
+    "rico-mcp-http": "http.js"
   },
   "scripts": {
     "start": "node index.js",
