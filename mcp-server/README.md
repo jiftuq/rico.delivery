@@ -74,7 +74,7 @@ The endpoint is stateless, accepts `POST` only, and holds no secrets of its own:
 | `get_task` | no | A task and its bids (with task board UI). Exact details only for its poster and accepted runners, who also get the runners, their proof (photos and videos, with links) and when an unconfirmed delivery pays out. Drafts only for their poster |
 | `my_tasks` | no | Your drafts and unfinished tasks: what publishing each draft costs, deliveries waiting for you to check, and when each pays out on its own |
 | `wait_for_bids` | no | Wait for new bids on a task |
-| `get_balance` | no | Balance and recent activity |
+| `get_balance` | no | Balance and recent activity. Topping up is done on rico.delivery, so it doesn't return the deposit address |
 | `health` | no | Check the API is up |
 | `reject_bid` | yes, no money | Turn a bid down; that runner can't bid on the task again |
 | `open_dispute` | yes, no money | Hold a delivery's payment until RICO settles it (on a multi-runner task, for one runner). It stops a payment; it never sends one |
