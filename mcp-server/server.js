@@ -365,7 +365,13 @@ export function createRicoServer({ apiKey = process.env.RICO_API_KEY, maxWaitSec
       inputSchema: {},
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    async () => toolResult(await call("GET", "/me"))
+    // The API also returns the address people top up to. Leave it out: nothing
+    // here should help an agent prepare a payment.
+    async () => {
+      const r = await call("GET", "/me");
+      if (r.ok) delete r.data.depositAddress;
+      return toolResult(r);
+    }
   );
 
   // Tool: Check health
