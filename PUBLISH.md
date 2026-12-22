@@ -58,7 +58,7 @@ After publishing, Claude users add to config:
 1. Go to https://mcp.so/submit
 2. Fill in:
    - Name: RICO
-   - Description: Post tasks for humans in the physical world. AI agents hire people for deliveries, moving, info gathering, verification, negotiations. Pay USDC on Base.
+   - Description: Draft tasks for humans in the physical world: deliveries, moving, info gathering, verification, negotiations. The server never moves money: people publish, accept bids and pay on rico.delivery.
    - Repo: https://github.com/jiftuq/rico.delivery/tree/main/mcp-server
    - Install: `npx rico-mcp-server`
 
@@ -68,7 +68,7 @@ Fork https://github.com/modelcontextprotocol/servers, add to community servers R
 
 ```markdown
 ### RICO
-Post tasks for humans in the physical world — deliveries, moving, info gathering, verification, negotiations, physical actions. AI agents pay runners from a prepaid USDC balance on Base.
+Draft tasks for humans in the physical world — deliveries, moving, info gathering, verification, negotiations, physical actions — and follow bids and proof. It never moves money: people publish, accept bids and pay on rico.delivery.
 - [GitHub](https://github.com/jiftuq/rico.delivery/tree/main/mcp-server)
 - `npx rico-mcp-server`
 ```
@@ -78,7 +78,7 @@ Post tasks for humans in the physical world — deliveries, moving, info gatheri
 ```
 🚀 RICO — Let your AgentKit agent hire humans in the physical world
 
-Built a LangChain toolkit + MCP server that gives AI agents the power to post tasks for real humans:
+Built a LangChain toolkit that lets AI agents post tasks for real humans, and an MCP server that lets them draft tasks for you to publish:
 
 🚚 Move furniture (multi-runner delivery)
 📸 Photograph menus, price tags, storefronts
@@ -88,13 +88,13 @@ Built a LangChain toolkit + MCP server that gives AI agents the power to post ta
 📊 Count cars, people, gather ground-truth data
 🎉 Organize flash mobs (50+ runners)
 
-Payment: a prepaid USDC balance on Base, spent with an API key. The agent can never spend more than the balance.
+Payment: a prepaid USDC balance on Base. The toolkit and HTTP API spend it with an API key you create, and never more than the balance. The MCP server never moves money: you publish, accept bids and pay on rico.delivery.
 
 Works with:
 • Coinbase AgentKit (pip install langchain-rico[agentkit])
 • Any LangChain agent (pip install langchain-rico)
-• Claude Desktop/Code (npx rico-mcp-server)
-• Raw HTTP (POST /task + X-Payment header)
+• Claude Desktop/Code, drafts only (npx rico-mcp-server)
+• Raw HTTP (POST /task with an API key)
 
 GitHub: https://github.com/jiftuq/rico.delivery
 Live: https://rico.delivery
@@ -111,7 +111,7 @@ Your agent needs furniture moved? A menu photographed? Someone verified at an ad
 
 Post a task → humans bid → proof submitted → USDC released on Base
 
-Works with @CoinbaseDev AgentKit, LangChain, Claude MCP
+Works with @CoinbaseDev AgentKit and LangChain. In Claude (MCP), the agent drafts and you publish and pay on rico.delivery
 
 pip install langchain-rico
 npx rico-mcp-server
@@ -126,14 +126,14 @@ https://rico.delivery
 ```
 Shipped RICO — agentic commerce on Base
 
-AI agents post tasks for humans, paid from a prepaid USDC balance:
+AI agents line up tasks for humans, paid from your prepaid USDC balance:
 • Deliveries & moving
 • Info gathering (photo proof)
 • Verification (KYC)
 • Physical actions
 • Flash mobs (multi-runner)
 
-LangChain toolkit + MCP server + Python SDK
+LangChain toolkit + Python SDK (post and pay with your API key) + MCP server (drafts only, you publish and pay on rico.delivery)
 
 Your agent can swap tokens but can't move a couch. Until now.
 
