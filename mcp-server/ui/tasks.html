@@ -214,6 +214,42 @@
     else { stopLive(); renderList(data.tasks || []); }
   }
 
+  /** Call a tool from a button and show what comes back. */
+  async function load(button, name, args) {
+    if (button) button.disabled = true;
+    try {
+      showResult(await callTool(name, args));
+    } catch (e) {
+      showMessage("Could not reach RICO: " + e.message, "error");
+    }
+  }
+
+  function renderList(tasks) {
+    const refresh = el("button", { class: "btn", onclick: () => load(refresh, "list_tasks") }, "Refresh");
+    const header = el("header", null,
+      el("h1", null, "Open tasks ", el("span", { class: "count" }, "\u00b7 " + tasks.length)),
+      refresh);
+
+    if (!tasks.length) {
+      return mount(header, el("p", { class: "empty" }, "No open tasks right now."));
+    }
+
+    const rows = tasks.map((t) => {
+      const row = el("button", { class: "task", onclick: () => load(row, "get_task", { taskId: t.id }) },
+        el("div", { class: "task-main" },
+          el("div", { class: "task-title" }, t.title || "Untitled task"),
+          el("div", { class: "meta" },
+            el("span", { class: "chip" }, t.type), " ",
+            t.steps && t.steps.length ? plural(t.steps.length, "step") + " \u00b7 " : "",
+            t.location || "No location")),
+        el("div", { class: "fee" }, usdc(t.fee),
+          el("small", null, plural(t.bidCount || 0, "bid"),
+            t.maxRunners > 1 ? " \u00b7 " + t.accepted + "/" + t.maxRunners + " runners" : "")));
+      return row;
+    });
+    mount(header, el("div", { class: "list" }, rows));
+  }
+
   // ── Live bid board ──
   // While an open task is on screen the board re-reads it every few seconds,
   // so new bids appear without anyone asking. It is a plain poll today; a
