@@ -1,6 +1,6 @@
 {
   "name": "rico-mcp-server",
-  "version": "3.0.1",
+  "version": "3.0.2",
   "description": "MCP server for RICO: AI agents draft tasks for humans in the physical world and follow bids and proof. It never moves money; people publish, accept and pay on rico.delivery.",
   "main": "server.js",
   "type": "module",
